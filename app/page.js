@@ -7,6 +7,8 @@ import {
   Brain, Trophy, BookOpen, ChevronRight, Loader2, ArrowLeft, Clock, Layers,
   CheckCircle2, AlertTriangle, XCircle, ScrollText, Award, Quote, Play, X,
   Image as ImageIcon, Swords, Flame, HeartCrack,
+  Search, ShoppingBag, HeartHandshake, Users, Home, Leaf, Fingerprint, Coins,
+  Briefcase, Copyright, ReceiptText, Eye, Car, Landmark, Handshake, Vote, BadgeCheck,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -35,7 +37,8 @@ const VERDICT = {
 const REACTION = { calm: '😐', defensive: '😒', rattled: '😰', cornered: '😱' }
 
 function App() {
-  const [screen, setScreen] = useState('welcome')
+  const [screen, setScreenState] = useState('welcome')
+  const screenRef = useRef('welcome')
   const [name, setName] = useState('')
   const [catalog, setCatalog] = useState([])
   const [role, setRole] = useState(null)
@@ -63,11 +66,58 @@ function App() {
   const [tLoading, setTLoading] = useState(false)
   const [objectionFlash, setObjectionFlash] = useState(null)
 
+  // Legal Quest: Case Detective
+  const [detectiveChapters, setDetectiveChapters] = useState([])
+  const [selectedDetectiveChapter, setSelectedDetectiveChapter] = useState(null)
+  const [detectiveCase, setDetectiveCase] = useState(null)
+  const [detectiveSession, setDetectiveSession] = useState(null)
+  const [detectiveMissionIndex, setDetectiveMissionIndex] = useState(0)
+  const [detectiveFeedback, setDetectiveFeedback] = useState(null)
+  const [detectiveXp, setDetectiveXp] = useState(0)
+  const [detectiveCoins, setDetectiveCoins] = useState(0)
+  const [detectiveCompleted, setDetectiveCompleted] = useState(false)
+  const [detectiveRecap, setDetectiveRecap] = useState(null)
+  const [detectiveHint, setDetectiveHint] = useState('')
+  const [detectiveClues, setDetectiveClues] = useState([])
+  const [detectiveCollectedClues, setDetectiveCollectedClues] = useState([])
+  const [detectiveProgress, setDetectiveProgress] = useState({ xp: 0, coins: 0, level: 1, levelName: 'Junior Detective', completedCases: 0 })
+
+  const setScreen = (nextScreen) => {
+    if (screenRef.current === nextScreen) return
+    screenRef.current = nextScreen
+    setScreenState(nextScreen)
+    if (typeof window !== 'undefined') {
+      window.history.pushState(
+        { ...(window.history.state || {}), lawmateScreen: nextScreen },
+        '',
+        window.location.href,
+      )
+    }
+  }
+
   useEffect(() => {
+    const currentHistoryState = window.history.state || {}
+    window.history.replaceState({ ...currentHistoryState, lawmateScreen: 'welcome' }, '', window.location.href)
+    const restoreScreen = (event) => {
+      const previousScreen = typeof event.state?.lawmateScreen === 'string' ? event.state.lawmateScreen : 'welcome'
+      screenRef.current = previousScreen
+      setScreenState(previousScreen)
+    }
+    window.addEventListener('popstate', restoreScreen)
+
     const saved = localStorage.getItem('lawmate_name')
     if (saved) setName(saved)
     fetch('/api/catalog').then((r) => r.json()).then((d) => setCatalog(d.roles || [])).catch(() => {})
     fetch('/api/trials').then((r) => r.json()).then((d) => setTrials(d.trials || [])).catch(() => {})
+    fetch('/api/detective/catalog').then((r) => r.json()).then((d) => setDetectiveChapters(d.chapters || [])).catch(() => {})
+    if (saved) {
+      fetch(`/api/detective/progress?name=${encodeURIComponent(saved)}`)
+        .then((r) => r.json())
+        .then((d) => setDetectiveProgress(d))
+        .catch(() => {})
+    }
+
+    return () => window.removeEventListener('popstate', restoreScreen)
   }, [])
 
   // Progressive scene art
@@ -83,7 +133,15 @@ function App() {
     return () => { cancelled = true }
   }, [turn?.scene?.title, session?.sessionId])
 
-  const startGame = () => { if (!name.trim()) return; localStorage.setItem('lawmate_name', name.trim()); setScreen('roles') }
+  const startGame = () => {
+    if (!name.trim()) return
+    localStorage.setItem('lawmate_name', name.trim())
+    setScreen('detectiveMenu')
+    fetch(`/api/detective/progress?name=${encodeURIComponent(name.trim())}`)
+      .then((r) => r.json())
+      .then((d) => setDetectiveProgress(d))
+      .catch(() => {})
+  }
 
   const startEpisode = async (episode) => {
     setLoading(true); setError(null); setScreen('play')
@@ -106,6 +164,75 @@ function App() {
   }
 
   const resetToRoles = () => { setScreen('roles'); setSession(null); setTurn(null); setDebrief(null); setSceneImg(null) }
+
+  const startDetectiveCase = async (caseSummary) => {
+    setLoading(true); setError(null); setDetectiveFeedback(null); setDetectiveHint(''); setDetectiveClues([]); setDetectiveCompleted(false); setDetectiveRecap(null)
+    setDetectiveMissionIndex(0); setDetectiveXp(0); setDetectiveCoins(0); setDetectiveCollectedClues([])
+    try {
+      const r = await fetch('/api/detective/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.trim(), caseId: caseSummary.id }),
+      })
+      const d = await r.json()
+      if (!r.ok) throw new Error(d.error || 'Failed to start the case')
+      setDetectiveSession({ sessionId: d.sessionId })
+      setDetectiveCase(d.case)
+      setScreen('detectiveCase')
+    } catch (e) { setError(e.message) } finally { setLoading(false) }
+  }
+
+  const performDetectiveAction = async (optionIndex) => {
+    if (!detectiveSession || !detectiveCase) return
+    const mission = detectiveCase.missions[detectiveMissionIndex]
+    if (!mission) return
+    setLoading(true); setError(null)
+    try {
+      const r = await fetch('/api/detective/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: detectiveSession.sessionId,
+          missionId: mission.id,
+          ...(typeof optionIndex === 'number' ? { optionIndex } : {}),
+          ...(mission.type === 'evidence' ? { clues: detectiveClues } : {}),
+        }),
+      })
+      const d = await r.json()
+      if (!r.ok) throw new Error(d.error || 'Failed to complete the mission')
+      setDetectiveXp(d.xp)
+      setDetectiveCoins(d.coins)
+      setDetectiveFeedback(d.correct === null ? null : d)
+      setDetectiveCompleted(d.completed)
+      setDetectiveRecap(d.recap)
+      setDetectiveMissionIndex(d.missionIndex)
+      if (mission.type === 'evidence') setDetectiveCollectedClues(d.collectedClues || [])
+      if (d.completed) {
+        fetch(`/api/detective/progress?name=${encodeURIComponent(name.trim())}`)
+          .then((r) => r.json())
+          .then((progress) => setDetectiveProgress(progress))
+          .catch(() => {})
+      }
+    } catch (e) { setError(e.message) } finally { setLoading(false) }
+  }
+
+  const askDetectiveHint = async () => {
+    if (!detectiveCase) return
+    setLoading(true); setError(null); setDetectiveHint('')
+    try {
+      const mission = detectiveCase.missions[detectiveMissionIndex]
+      const r = await fetch('/api/detective/tutor', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          caseId: detectiveCase.id,
+          message: `Give a short learning hint for this mission: "${mission?.title}". Do not reveal the correct answer.`,
+        }),
+      })
+      const d = await r.json()
+      setDetectiveHint(d.answer || 'Review the evidence and identify the relevant legal principle.')
+    } catch (e) { setDetectiveHint('The hint tutor is unavailable. Review the evidence cards and official recap.') } finally { setLoading(false) }
+  }
 
   // ---- Trials ----
   const startTrial = async (c) => {
@@ -134,24 +261,48 @@ function App() {
   // ======================= WELCOME =======================
   if (screen === 'welcome') {
     return (
-      <div className="relative min-h-screen overflow-hidden">
-        <div className="absolute inset-0"><img src={HERO_IMG} alt="" className="h-full w-full object-cover opacity-30" /><div className="absolute inset-0 bg-gradient-to-b from-neutral-950/70 via-neutral-950/85 to-neutral-950" /><Vignette /></div>
-        <div className="relative z-10 mx-auto flex min-h-screen max-w-3xl flex-col items-center justify-center px-6 text-center">
+      <main className="relative min-h-screen overflow-hidden bg-[#07101a]">
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_left,rgba(34,211,238,0.12),transparent_28%),radial-gradient(circle_at_bottom_right,rgba(245,158,11,0.10),transparent_32%),linear-gradient(135deg,#08131e,#0b1724_55%,#050a10)]" />
+        <div className="absolute left-1/2 top-1/2 h-[560px] w-[560px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-cyan-400/10" />
+        <div className="absolute left-1/2 top-1/2 h-[420px] w-[420px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-cyan-400/10" />
+        <div className="relative z-10 mx-auto flex min-h-screen max-w-3xl flex-col items-center justify-center px-6 py-10 text-center">
           <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.7 }}>
-            <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-sm text-amber-300"><Gavel className="h-4 w-4" /> A story-driven law adventure</div>
-            <h1 className="bg-gradient-to-br from-white via-amber-100 to-amber-400 bg-clip-text text-6xl font-black tracking-tight text-transparent sm:text-7xl">Lawmate</h1>
-            <p className="mx-auto mt-5 max-w-xl text-lg text-neutral-300">Don't study the law — <span className="text-amber-300">live it</span>. Investigate, choose, and face the consequences. Every scene is a playable story where real Indian law decides your fate.</p>
-          </motion.div>
-          <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3, duration: 0.6 }} className="mt-10 w-full max-w-md rounded-2xl border border-white/10 bg-white/5 p-6 backdrop-blur-xl">
-            <label className="mb-2 block text-left text-sm font-medium text-neutral-300">Enter your name, player</label>
-            <div className="flex gap-2">
-              <Input value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && startGame()} placeholder="e.g. Aarav" className="h-12 border-white/10 bg-neutral-900/80 text-base" />
-              <Button onClick={startGame} disabled={!name.trim()} className="h-12 bg-amber-500 px-6 font-semibold text-neutral-950 hover:bg-amber-400">Play <Play className="ml-1 h-4 w-4" /></Button>
+            <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-cyan-400/25 bg-cyan-400/[0.08] px-4 py-1.5 text-sm text-cyan-300">
+              <Gavel className="h-4 w-4" /> Legal Quest: Case Detective
             </div>
-            <div className="mt-4 flex items-center justify-center gap-4 text-xs text-neutral-500"><span className="flex items-center gap-1"><ImageIcon className="h-3 w-3" /> AI scene art</span><span className="flex items-center gap-1"><Swords className="h-3 w-3" /> Courtroom trials</span><span className="flex items-center gap-1"><BookOpen className="h-3 w-3" /> Real law cards</span></div>
+            <h1 className="text-6xl font-black tracking-tight text-white sm:text-7xl">Lawmate</h1>
+            <p className="mx-auto mt-5 max-w-xl text-lg text-slate-300">
+              Investigate fictional Indian-law cases, collect evidence, apply verified legal principles and close the case.
+            </p>
           </motion.div>
+          <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3, duration: 0.6 }} className="mt-10 w-full max-w-md rounded-2xl border border-slate-700/80 bg-[#0a1824]/95 p-6 shadow-2xl shadow-cyan-950/40">
+            <label className="mb-2 block text-left text-sm font-medium text-slate-300">Enter your detective name</label>
+            <div className="flex gap-2">
+              <Input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && startGame()}
+                placeholder="e.g. Aarav"
+                autoComplete="nickname"
+                aria-label="Detective name"
+                className="!border-slate-600 !bg-[#07131d] !text-white placeholder:!text-slate-400 focus-visible:!ring-cyan-400"
+                style={{ color: '#ffffff', WebkitTextFillColor: '#ffffff', caretColor: '#22d3ee', colorScheme: 'dark' }}
+              />
+              <Button onClick={startGame} disabled={!name.trim()} className="h-12 bg-cyan-400 px-6 font-semibold text-slate-950 hover:bg-cyan-300">
+                Play <Play className="ml-1 h-4 w-4" />
+              </Button>
+            </div>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-4 text-xs text-slate-500">
+              <span className="flex items-center gap-1"><Fingerprint className="h-3 w-3" /> 20 law domains</span>
+              <span className="flex items-center gap-1"><Swords className="h-3 w-3" /> Investigations</span>
+              <span className="flex items-center gap-1"><BookOpen className="h-3 w-3" /> Learning recap</span>
+            </div>
+          </motion.div>
+          <p className="mt-6 max-w-xl text-xs leading-5 text-slate-500">
+            Educational simulation only. Fictional cases and verdicts are not legal advice or actual court decisions.
+          </p>
         </div>
-      </div>
+      </main>
     )
   }
 
@@ -159,32 +310,23 @@ function App() {
   if (screen === 'roles') {
     return (
       <ScreenBg image={HERO_IMG}>
-        <div className="mx-auto max-w-6xl px-6 py-12">
-          <div className="mb-2 text-sm text-amber-400">Welcome, {name} 👋</div>
-          <h2 className="text-4xl font-black tracking-tight">Choose your character</h2>
-          <p className="mt-2 text-neutral-400">Each role lives a different side of the law. Your story — and its consequences — depend on who you are.</p>
-
-          <motion.button initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} onClick={() => setScreen('trials')}
-            className="group relative mt-8 flex w-full items-center gap-4 overflow-hidden rounded-2xl border border-amber-500/30 bg-gradient-to-r from-amber-500/15 via-amber-500/5 to-transparent p-5 text-left transition hover:border-amber-400/60">
-            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 text-neutral-950 shadow-lg"><Swords className="h-7 w-7" /></div>
+        <div className="mx-auto flex min-h-screen max-w-4xl flex-col justify-center px-6 py-12">
+          <div className="mb-2 text-sm text-amber-400">Welcome, {name}</div>
+          <h2 className="text-4xl font-black tracking-tight">Choose your quest</h2>
+          <p className="mt-2 text-neutral-400">One case at a time. Every clue moves the investigation forward.</p>
+          <motion.button
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            onClick={() => setScreen('detectiveMenu')}
+            className="group relative mt-8 flex w-full items-center gap-4 overflow-hidden rounded-2xl border border-cyan-500/30 bg-gradient-to-r from-cyan-500/15 via-indigo-500/5 to-transparent p-5 text-left transition hover:-translate-y-1 hover:border-cyan-400/60 hover:shadow-xl hover:shadow-cyan-950/30 sm:p-7"
+          >
+            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400 to-indigo-600 text-neutral-950 shadow-lg shadow-cyan-500/20"><Fingerprint className="h-7 w-7" /></div>
             <div className="flex-1">
-              <div className="flex items-center gap-2"><h3 className="text-lg font-bold">Courtroom Trials</h3><Badge className="bg-amber-500/20 text-amber-300 hover:bg-amber-500/20">New</Badge></div>
-              <p className="mt-1 text-sm text-neutral-300">Cross-examine a witness. Pick your questions to break their testimony under the Bharatiya Sakshya Adhiniyam.</p>
+              <div className="flex items-center gap-2"><h3 className="text-lg font-bold">Legal Quest: Case Detective</h3><Badge className="bg-cyan-500/20 text-cyan-300 hover:bg-cyan-500/20">Unified Quest</Badge></div>
+              <p className="mt-1 text-sm text-neutral-300">Investigate evidence, identify Indian law and solve fictional legal mysteries.</p>
             </div>
-            <ChevronRight className="h-5 w-5 text-amber-400 transition group-hover:translate-x-1" />
+            <ChevronRight className="h-5 w-5 text-cyan-400 transition group-hover:translate-x-1" />
           </motion.button>
-
-          <div className="mb-3 mt-10 text-xs font-medium uppercase tracking-widest text-neutral-500">Story campaigns</div>
-          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            {catalog.map((r, i) => { const Icon = ICONS[r.icon] || User; return (
-              <motion.button key={r.id} initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.06 }} onClick={() => { setRole(r); setScreen('episodes') }}
-                className="group relative overflow-hidden rounded-2xl border border-white/10 bg-neutral-900/60 p-6 text-left backdrop-blur-sm transition hover:border-white/25 hover:bg-neutral-900">
-                <div className={`absolute -right-8 -top-8 h-28 w-28 rounded-full bg-gradient-to-br ${r.accent} opacity-20 blur-2xl transition group-hover:opacity-40`} />
-                <div className={`mb-4 inline-flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br ${r.accent} text-white shadow-lg`}><Icon className="h-6 w-6" /></div>
-                <h3 className="text-xl font-bold">{r.name}</h3><p className="mt-1.5 text-sm text-neutral-400">{r.tagline}</p>
-                <div className="mt-4 flex items-center gap-1.5 text-xs text-neutral-500"><Layers className="h-3.5 w-3.5" /> {r.episodes.length} episodes<ChevronRight className="ml-auto h-4 w-4 opacity-0 transition group-hover:opacity-100" /></div>
-              </motion.button>) })}
-          </div>
         </div>
       </ScreenBg>
     )
@@ -213,6 +355,393 @@ function App() {
           </div>
         </div>
       </ScreenBg>
+    )
+  }
+
+  // ======================= LEGAL QUEST: CASE DETECTIVE =======================
+  if (screen === 'detectiveMenu') {
+    const chapterIcons = { Scale, Shield, Gavel, Search, Laptop, ShoppingBag, HeartHandshake, Users, Home, Leaf, Briefcase, Copyright, ReceiptText, Eye, Car, Landmark, Handshake, Vote, BadgeCheck, GraduationCap }
+    const displayedChapters = selectedDetectiveChapter
+      ? detectiveChapters.filter((chapter) => chapter.id === selectedDetectiveChapter)
+      : detectiveChapters
+    const totalCases = detectiveChapters.reduce((count, chapter) => count + chapter.cases.length, 0)
+    return (
+      <div className="min-h-screen bg-[#07101a] text-neutral-100">
+        <div className="border-b border-cyan-950/80 bg-[#08131e]/95">
+          <div className="mx-auto flex max-w-7xl items-center justify-between px-5 py-4 sm:px-8">
+            <button onClick={() => setScreen('roles')} className="flex items-center gap-2 text-sm text-slate-400 hover:text-white">
+              <ArrowLeft className="h-4 w-4" /> Main menu
+            </button>
+            <div className="hidden items-center gap-2 rounded-full border border-cyan-400/15 bg-cyan-400/[0.06] px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-cyan-300 sm:flex">
+              <span className="h-1.5 w-1.5 rounded-full bg-cyan-300" /> Case archive online
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="rounded-lg border border-amber-400/15 bg-amber-400/[0.06] px-3 py-2 text-right">
+                <div className="text-[9px] uppercase tracking-wider text-slate-500">XP</div>
+                <div className="text-sm font-bold text-amber-300">{detectiveProgress.xp + detectiveXp}</div>
+              </div>
+              <div className="rounded-lg border border-cyan-400/15 bg-cyan-400/[0.06] px-3 py-2 text-right">
+                <div className="text-[9px] uppercase tracking-wider text-slate-500">Coins</div>
+                <div className="text-sm font-bold text-cyan-300">{detectiveProgress.coins + detectiveCoins}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <main className="mx-auto grid max-w-7xl grid-cols-1 gap-0 px-5 py-6 sm:px-8 lg:grid-cols-[210px_1fr] lg:gap-6 lg:py-8">
+          <aside className="mb-6 lg:mb-0">
+            <div className="rounded-2xl border border-cyan-950/70 bg-[#0a1824] p-4">
+              <div className="flex items-center gap-3 border-b border-slate-800 pb-4">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-400/20 bg-cyan-400/10 text-cyan-300"><Fingerprint className="h-5 w-5" /></div>
+                <div>
+                  <div className="text-xs text-slate-500">Detective rank</div>
+                  <div className="text-sm font-bold text-slate-100">{detectiveProgress.levelName}</div>
+                </div>
+              </div>
+              <div className="mt-4 space-y-1">
+                <button
+                  onClick={() => setSelectedDetectiveChapter(null)}
+                  aria-pressed={!selectedDetectiveChapter}
+                  className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition ${!selectedDetectiveChapter ? 'bg-cyan-400/10 text-cyan-200' : 'text-slate-400 hover:bg-cyan-400/[0.07] hover:text-cyan-200'}`}
+                >
+                  <Fingerprint className="h-4 w-4" />
+                  <span className="min-w-0 flex-1 text-xs font-semibold">All law categories</span>
+                  <span className="text-[10px] text-slate-500">{totalCases}</span>
+                </button>
+                {detectiveChapters.map((chapter) => {
+                  const Icon = chapterIcons[chapter.icon] || Search
+                  const selected = selectedDetectiveChapter === chapter.id
+                  return (
+                    <button
+                      key={chapter.id}
+                      onClick={() => setSelectedDetectiveChapter(selected ? null : chapter.id)}
+                      aria-pressed={selected}
+                      className={`group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition ${selected ? 'bg-cyan-400/10 text-cyan-200' : 'text-slate-400 hover:bg-cyan-400/[0.07] hover:text-cyan-200'}`}
+                    >
+                      <Icon className="h-4 w-4" />
+                      <span className="min-w-0 flex-1 truncate text-xs font-semibold">{chapter.title}</span>
+                      <span className="text-[10px] text-slate-600">{chapter.cases.length}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </aside>
+
+          <section>
+            <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-[0.25em] text-cyan-400">Legal Quest / Case Detective</div>
+                <h1 className="mt-2 text-3xl font-black tracking-tight sm:text-4xl">{selectedDetectiveChapter ? detectiveChapters.find((chapter) => chapter.id === selectedDetectiveChapter)?.title : 'All Indian law categories'}</h1>
+                <p className="mt-2 text-sm text-slate-500">{selectedDetectiveChapter ? 'Cases in this law category' : `${detectiveChapters.length} law categories · ${totalCases} investigations`}</p>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-[#0a1824] px-4 py-2.5 text-sm text-slate-400">
+                <span className="mr-2 text-cyan-300">{detectiveProgress.completedCases}</span> cases closed
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+              {displayedChapters.flatMap((chapter) => chapter.cases.map((item) => ({ ...item, chapter }))).map((item, index) => {
+                const Icon = chapterIcons[item.chapter.icon] || Search
+                return (
+                  <motion.article
+                    key={item.id}
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: Math.min(index * 0.035, 0.35) }}
+                    className="group overflow-hidden rounded-2xl border border-slate-800 bg-[#0a1824] transition hover:border-cyan-400/30 hover:-translate-y-0.5"
+                  >
+                    <button onClick={() => startDetectiveCase(item)} className="w-full text-left">
+                      <div className="grid grid-cols-[64px_1fr] items-stretch">
+                        <div className={`flex items-center justify-center bg-gradient-to-b ${item.chapter.accent}`}>
+                          <Icon className="h-7 w-7 text-white" />
+                        </div>
+                        <div className="p-4">
+                          <div className="flex items-start justify-between gap-3">
+                            <div>
+                              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-cyan-400">{item.chapter.title}</div>
+                              <h2 className="mt-1.5 text-base font-bold text-slate-100">{item.title}</h2>
+                            </div>
+                            <ChevronRight className="mt-1 h-4 w-4 shrink-0 text-slate-600 transition group-hover:translate-x-1 group-hover:text-cyan-300" />
+                          </div>
+                          <div className="mt-3 flex items-center gap-3 text-[11px] text-slate-500">
+                            <span>{item.location}</span>
+                            <span className="h-1 w-1 rounded-full bg-slate-700" />
+                            <span>{item.difficulty}</span>
+                            <span className="ml-auto rounded-full border border-slate-700 px-2 py-0.5 text-[9px] uppercase tracking-wider">9 missions</span>
+                          </div>
+                        </div>
+                      </div>
+                    </button>
+                  </motion.article>
+                )
+              })}
+            </div>
+
+            <p className="mt-7 border-t border-slate-800 pt-5 text-xs leading-relaxed text-slate-600">
+              Educational simulation. Fictional cases and verdicts are not legal advice or actual court decisions.
+            </p>
+          </section>
+        </main>
+      </div>
+    )
+  }
+
+  if (screen === 'detectiveCase' && detectiveCase) {
+    const mission = detectiveCompleted ? null : detectiveCase.missions[detectiveMissionIndex]
+    const missionNumber = Math.min(detectiveMissionIndex + 1, detectiveCase.missions.length)
+    return (
+      <div className="min-h-screen bg-[#07101a] text-neutral-100">
+        <header className="border-b border-cyan-950/80 bg-[#08131e]/95">
+          <div className="mx-auto flex max-w-7xl items-center gap-4 px-5 py-3 sm:px-8">
+            <button onClick={() => setScreen('detectiveMenu')} className="flex items-center gap-2 text-sm text-slate-400 hover:text-white">
+              <ArrowLeft className="h-4 w-4" /> Case board
+            </button>
+            <div className="hidden h-5 w-px bg-slate-800 sm:block" />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-bold text-slate-100">{detectiveCase.title}</div>
+              <div className="text-[10px] uppercase tracking-wider text-cyan-400">Investigation active</div>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="rounded-lg border border-amber-400/15 bg-amber-400/[0.06] px-3 py-1.5 text-xs text-amber-300"><span className="mr-1 text-slate-500">XP</span>{detectiveProgress.xp + detectiveXp}</div>
+              <div className="rounded-lg border border-cyan-400/15 bg-cyan-400/[0.06] px-3 py-1.5 text-xs text-cyan-300"><span className="mr-1 text-slate-500">Coins</span>{detectiveProgress.coins + detectiveCoins}</div>
+            </div>
+          </div>
+        </header>
+
+        <main className="mx-auto grid max-w-7xl grid-cols-1 gap-5 px-5 py-5 sm:px-8 lg:grid-cols-[210px_minmax(0,1fr)_280px]">
+          <div className="lg:col-span-3">
+            <div className="mb-2 flex items-center justify-between gap-3 text-xs">
+              <span className="font-semibold uppercase tracking-[0.16em] text-cyan-300">Investigation progress</span>
+              <span className="text-slate-400">Mission {missionNumber} of {detectiveCase.missions.length}</span>
+            </div>
+            <div
+              className="h-2 overflow-hidden rounded-full bg-slate-900"
+              role="progressbar"
+              aria-label="Investigation progress"
+              aria-valuemin={0}
+              aria-valuemax={detectiveCase.missions.length}
+              aria-valuenow={Math.min(detectiveMissionIndex + (detectiveCompleted ? 0 : 1), detectiveCase.missions.length)}
+            >
+              <motion.div
+                className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-sky-400 to-amber-300 shadow-[0_0_16px_rgba(34,211,238,0.45)]"
+                animate={{ width: `${(Math.min(detectiveMissionIndex + (detectiveCompleted ? 0 : 1), detectiveCase.missions.length) / detectiveCase.missions.length) * 100}%` }}
+                transition={{ duration: 0.6, ease: 'easeOut' }}
+              />
+            </div>
+          </div>
+          <aside className="order-2 lg:order-1">
+            <div className="rounded-2xl border border-slate-800 bg-[#0a1824] p-3">
+              <div className="px-2 pb-3 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">Investigation trail</div>
+              <div className="space-y-1">
+                {detectiveCase.missions.map((step, index) => {
+                  const complete = index < detectiveMissionIndex
+                  const active = index === detectiveMissionIndex && !detectiveCompleted
+                  return (
+                    <div key={step.id} className={`flex items-center gap-3 rounded-xl px-3 py-3 ${active ? 'border border-cyan-400/20 bg-cyan-400/[0.07]' : 'border border-transparent'}`}>
+                      <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${complete ? 'bg-cyan-400 text-slate-950' : active ? 'border border-cyan-400/50 text-cyan-300' : 'border border-slate-700 text-slate-600'}`}>
+                        {complete ? '✓' : index + 1}
+                      </div>
+                      <div className="min-w-0">
+                        <div className={`truncate text-xs font-semibold ${active ? 'text-cyan-200' : complete ? 'text-slate-300' : 'text-slate-600'}`}>{step.title}</div>
+                        <div className="mt-0.5 text-[9px] uppercase tracking-wider text-slate-600">{step.type}</div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          </aside>
+
+          <section className="order-1 min-w-0 lg:order-2">
+            {!detectiveCompleted && mission && (
+              <motion.div key={mission.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0a1824]">
+                <div className="border-b border-slate-800 px-5 py-4 sm:px-6">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-cyan-400">Mission {missionNumber} / {detectiveCase.missions.length}</div>
+                      <h1 className="mt-1 text-2xl font-black text-slate-100 sm:text-3xl">{mission.title}</h1>
+                    </div>
+                    <Button type="button" variant="outline" onClick={askDetectiveHint} disabled={loading} className="shrink-0 border-slate-700 bg-slate-900/60 text-slate-300 hover:border-cyan-400/40 hover:text-cyan-300">
+                      <Brain className="mr-2 h-4 w-4" /> Hint
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="p-5 sm:p-6">
+                  <p className="text-sm leading-6 text-slate-400">{mission.instructions}</p>
+                  {detectiveHint && (
+                    <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="mt-4 border-l-2 border-cyan-400 bg-cyan-400/[0.06] px-4 py-3 text-sm text-slate-300">
+                      <span className="mr-1 font-bold text-cyan-300">Tutor:</span>{detectiveHint}
+                    </motion.div>
+                  )}
+
+                  {mission.type === 'briefing' && (
+                    <div className="mt-5 space-y-4">
+                      <div className="rounded-xl border border-slate-800 bg-[#07131d] p-5">
+                        <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-cyan-400">Case briefing</div>
+                        <p className="mt-3 text-base leading-7 text-slate-200">{mission.briefing}</p>
+                        <p className="mt-3 border-t border-slate-800 pt-3 text-sm leading-6 text-slate-400">{mission.incident}</p>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        {mission.characters.map((person, index) => (
+                          <motion.div key={person} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: index * 0.07 }} className="rounded-xl border border-slate-800 bg-slate-900/40 px-3 py-3 text-xs text-slate-300">
+                            {person}
+                          </motion.div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {mission.type === 'evidence' && (
+                    <div className="mt-5 grid gap-3 sm:grid-cols-3">
+                      {mission.evidence.map((item, i) => {
+                        const selected = detectiveClues.includes(item)
+                        return (
+                          <motion.button
+                            key={item}
+                            type="button"
+                            initial={{ opacity: 0, y: 10 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={{ delay: i * 0.08 }}
+                            onClick={() => setDetectiveClues((current) => selected ? current.filter((clue) => clue !== item) : [...current, item])}
+                            className={`min-h-36 rounded-xl border p-4 text-left ${selected ? 'border-amber-400/50 bg-amber-400/[0.09]' : 'border-slate-800 bg-[#07131d] hover:border-slate-700'}`}
+                          >
+                            <div className={`flex h-8 w-8 items-center justify-center rounded-lg text-xs font-bold ${selected ? 'bg-amber-400 text-slate-950' : 'border border-slate-700 text-slate-500'}`}>{selected ? '✓' : i + 1}</div>
+                            <p className="mt-4 text-sm leading-6 text-slate-300">{item}</p>
+                          </motion.button>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {mission.options && (
+                    <div className="mt-5 space-y-2">
+                      {mission.options.map((option, i) => (
+                        <motion.button
+                          key={option}
+                          initial={{ opacity: 0, x: -8 }}
+                          animate={{ opacity: 1, x: 0 }}
+                          transition={{ delay: i * 0.05 }}
+                          onClick={() => setDetectiveFeedback({ selected: i })}
+                          disabled={loading}
+                          className={`flex w-full items-center gap-3 rounded-xl border px-4 py-4 text-left text-sm transition ${detectiveFeedback?.selected === i ? 'border-cyan-400/50 bg-cyan-400/[0.08] text-cyan-100' : 'border-slate-800 bg-[#07131d] text-slate-300 hover:border-slate-700'}`}
+                        >
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-700 text-[10px] text-slate-500">{String.fromCharCode(65 + i)}</span>
+                          <span className="leading-6">{option}</span>
+                        </motion.button>
+                      ))}
+                    </div>
+                  )}
+
+                  {detectiveFeedback?.correct !== undefined && (
+                    <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className={`mt-4 border-l-2 px-4 py-3 ${detectiveFeedback.correct ? 'border-emerald-400 bg-emerald-400/[0.07]' : 'border-amber-400 bg-amber-400/[0.07]'}`}>
+                      <div className="text-sm font-bold">{detectiveFeedback.correct ? 'Lead confirmed!' : 'New lead to investigate'}</div>
+                      <p className="mt-1 text-sm leading-6 text-slate-300">{detectiveFeedback.explanation}</p>
+                    </motion.div>
+                  )}
+
+                  <div className="mt-5 border-t border-slate-800 pt-4">
+                    {typeof detectiveFeedback?.selected === 'number' && mission.options && detectiveFeedback.correct === undefined && (
+                      <Button onClick={() => performDetectiveAction(detectiveFeedback.selected)} disabled={loading} className="h-12 w-full bg-cyan-400 text-sm font-bold text-slate-950 hover:bg-cyan-300">
+                        {loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null} Lock in my theory
+                      </Button>
+                    )}
+                    {!mission.options && (
+                      <Button onClick={() => performDetectiveAction()} disabled={loading || (mission.type === 'evidence' && detectiveClues.length === 0)} className="h-12 w-full bg-cyan-400 text-sm font-bold text-slate-950 hover:bg-cyan-300">
+                        {loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}{mission.type === 'evidence' ? 'Collect selected evidence' : 'Continue investigation'}
+                      </Button>
+                    )}
+                    {mission.options && detectiveFeedback?.correct !== undefined && (
+                      <Button onClick={() => { setDetectiveFeedback(null); setDetectiveHint('') }} className="h-12 w-full bg-cyan-400 text-sm font-bold text-slate-950 hover:bg-cyan-300">Follow the next lead</Button>
+                    )}
+                  </div>
+                </div>
+              </motion.div>
+            )}
+            {detectiveCompleted && detectiveRecap && (
+              <div className="rounded-2xl border border-slate-800 bg-[#0a1824] p-6 sm:p-8">
+                <div className="flex h-14 w-14 items-center justify-center rounded-xl border border-emerald-400/30 bg-emerald-400/10"><Award className="h-7 w-7 text-emerald-300" /></div>
+                <h1 className="mt-5 text-3xl font-black">Case closed</h1>
+                <p className="mt-2 text-sm text-slate-400">Badge earned: <span className="font-semibold text-emerald-300">Case Detective</span></p>
+                <div className="mt-6 grid grid-cols-3 gap-3">
+                  <div className="rounded-xl border border-slate-800 bg-[#07131d] p-3"><div className="text-[10px] uppercase text-slate-500">XP</div><div className="mt-1 text-lg font-bold text-amber-300">{detectiveXp}</div></div>
+                  <div className="rounded-xl border border-slate-800 bg-[#07131d] p-3"><div className="text-[10px] uppercase text-slate-500">Coins</div><div className="mt-1 text-lg font-bold text-cyan-300">{detectiveCoins}</div></div>
+                  <div className="rounded-xl border border-slate-800 bg-[#07131d] p-3"><div className="text-[10px] uppercase text-slate-500">Missions</div><div className="mt-1 text-lg font-bold text-slate-100">{detectiveCase.missions.length}</div></div>
+                </div>
+                <div className="mt-5 rounded-xl border border-cyan-400/20 bg-cyan-400/[0.05] p-4">
+                  <div className="text-xs font-bold uppercase tracking-wider text-cyan-300">Learning recap</div>
+                  <p className="mt-2 text-sm leading-6 text-slate-300">{detectiveRecap.principle}</p>
+                  {detectiveRecap.sourceUrl && <a href={detectiveRecap.sourceUrl} target="_blank" rel="noreferrer" className="mt-3 inline-block text-xs text-cyan-400 underline">Official source</a>}
+                </div>
+                <div className="mt-5 flex gap-3">
+                  <Button onClick={() => setScreen('detectiveMenu')} className="h-12 flex-1 bg-cyan-400 text-slate-950 hover:bg-cyan-300">Another case</Button>
+                  <Button onClick={() => setScreen('roles')} variant="outline" className="h-12 flex-1 border-slate-700 bg-transparent">Back to desk</Button>
+                </div>
+              </div>
+            )}
+          </section>
+
+          <aside className="order-3">
+            <div className="rounded-2xl border border-slate-800 bg-[#0a1824] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">Case dossier</div>
+                <span className="rounded-full border border-cyan-400/20 bg-cyan-400/[0.06] px-2 py-1 text-[9px] font-bold uppercase tracking-wider text-cyan-300">
+                  {detectiveCompleted ? 'Case closed' : 'Active'}
+                </span>
+              </div>
+              <div className="mt-4 space-y-4 text-xs">
+                <div><div className="text-slate-600">Status</div><div className="mt-1 font-bold text-cyan-300">{detectiveCompleted ? 'Case closed' : 'Open investigation'}</div></div>
+                <div><div className="text-slate-600">Difficulty</div><div className="mt-1 text-slate-300">{detectiveCase.difficulty}</div></div>
+                <div><div className="text-slate-600">Evidence collected</div><div className="mt-1 font-bold text-amber-300">{detectiveCollectedClues.length}</div></div>
+                <div><div className="text-slate-600">Applicable law</div><div className="mt-1 leading-5 text-slate-300">{detectiveCase.law}</div></div>
+              </div>
+            </div>
+            <motion.section
+              layout
+              className="mt-4 overflow-hidden rounded-2xl border border-amber-400/20 bg-gradient-to-br from-amber-400/[0.08] via-[#0a1824] to-[#0a1824] p-4 shadow-lg shadow-amber-950/10"
+            >
+              <div className="flex items-center justify-between gap-3 border-b border-amber-400/10 pb-3">
+                <div className="flex items-center gap-2">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-amber-400/20 bg-amber-400/10 text-amber-300"><Search className="h-4 w-4" /></div>
+                  <div>
+                    <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-amber-200">Evidence locker</h2>
+                    <p className="mt-0.5 text-[10px] text-slate-500">Clues secured for this case</p>
+                  </div>
+                </div>
+                <span className="rounded-full bg-amber-400/10 px-2.5 py-1 text-[10px] font-bold tabular-nums text-amber-200">
+                  {detectiveCollectedClues.length}
+                </span>
+              </div>
+              {detectiveCollectedClues.length > 0 ? (
+                <div className="mt-3 space-y-2">
+                  <AnimatePresence initial={false}>
+                    {detectiveCollectedClues.map((clue, index) => (
+                      <motion.div
+                        key={clue}
+                        layout
+                        initial={{ opacity: 0, x: 16, scale: 0.96 }}
+                        animate={{ opacity: 1, x: 0, scale: 1 }}
+                        exit={{ opacity: 0, x: -12 }}
+                        transition={{ duration: 0.25, delay: index * 0.04 }}
+                        className="flex gap-2.5 rounded-xl border border-amber-400/10 bg-[#07131d]/80 p-3"
+                      >
+                        <ScrollText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
+                        <p className="text-[11px] leading-5 text-slate-300">{clue}</p>
+                      </motion.div>
+                    ))}
+                  </AnimatePresence>
+                </div>
+              ) : (
+                <div className="mt-3 rounded-xl border border-dashed border-slate-700/80 px-3 py-4 text-center">
+                  <p className="text-xs font-medium text-slate-400">Your locker is waiting for its first clue.</p>
+                  <p className="mt-1 text-[10px] leading-4 text-slate-600">Inspect the evidence cards and secure the clues that matter.</p>
+                </div>
+              )}
+            </motion.section>
+          </aside>
+        </main>
+      </div>
     )
   }
 

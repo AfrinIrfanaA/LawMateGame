@@ -1,6 +1,8 @@
+import dns from 'node:dns'
 import { MongoClient } from 'mongodb'
 import { v4 as uuidv4 } from 'uuid'
 import { NextResponse } from 'next/server'
+import { DETECTIVE_CHAPTERS, DETECTIVE_CASES } from '../../../lib/detective'
 
 // ------------------------------------------------------------------
 // MongoDB
@@ -8,10 +10,46 @@ import { NextResponse } from 'next/server'
 let client
 let db
 async function connectToMongo() {
+  const mongoDnsServers = process.env.MONGO_DNS_SERVERS?.split(',').map((server) => server.trim()).filter(Boolean)
+  const dnsServers = mongoDnsServers?.length ? mongoDnsServers : ['1.1.1.1', '1.0.0.1']
+
+  if (!process.env.MONGO_URL || !process.env.DB_NAME) {
+    throw new Error('Database is not configured. Set MONGO_URL and DB_NAME in .env.local.')
+  }
   if (!client) {
-    client = new MongoClient(process.env.MONGO_URL)
-    await client.connect()
-    db = client.db(process.env.DB_NAME)
+    let connectionUri = process.env.MONGO_URL
+    if (connectionUri.startsWith('mongodb+srv://')) {
+      try {
+        const parsed = new URL(connectionUri)
+        const username = encodeURIComponent(parsed.username)
+        const password = encodeURIComponent(parsed.password)
+        const clusterHost = parsed.hostname
+        const resolver = new dns.promises.Resolver()
+        resolver.setServers(dnsServers)
+        const srvRecords = await resolver.resolveSrv(`_mongodb._tcp.${clusterHost}`)
+        const txtRecords = await resolver.resolveTxt(clusterHost).catch(() => [])
+        const txtOptions = txtRecords.flat().join('&')
+        const replicaSetMatch = txtOptions.match(/(?:^|&)replicaSet=([^&]+)/)
+        const authSourceMatch = txtOptions.match(/(?:^|&)authSource=([^&]+)/)
+        const hosts = srvRecords
+          .sort((a, b) => a.priority - b.priority)
+          .map((record) => `${record.name}:${record.port}`)
+          .join(',')
+        const options = new URLSearchParams()
+        if (replicaSetMatch) options.set('replicaSet', decodeURIComponent(replicaSetMatch[1]))
+        options.set('authSource', authSourceMatch ? decodeURIComponent(authSourceMatch[1]) : 'admin')
+        options.set('tls', 'true')
+        options.set('retryWrites', 'true')
+        options.set('w', 'majority')
+        connectionUri = `mongodb://${username}:${password}@${hosts}/${process.env.DB_NAME || 'lawgame'}?${options.toString()}`
+      } catch (error) {
+        console.error('MongoDB DNS fallback failed:', error.code || error.message)
+      }
+    }
+    const mongoClient = new MongoClient(connectionUri)
+    await mongoClient.connect()
+    client = mongoClient
+    db = mongoClient.db(process.env.DB_NAME)
   }
   return db
 }
@@ -63,6 +101,28 @@ function findEpisode(episodeId) {
   return null
 }
 
+function getPublicDetectiveCase(detectiveCase) {
+  return {
+    ...detectiveCase,
+    missions: detectiveCase.missions.map((mission) => ({
+      id: mission.id,
+      title: mission.title,
+      type: mission.type,
+      instructions: mission.instructions,
+      ...(mission.options ? { options: mission.options } : {}),
+      ...(mission.type === 'briefing' ? { briefing: detectiveCase.briefing, incident: detectiveCase.incident, characters: detectiveCase.characters } : {}),
+      ...(mission.type === 'evidence' ? { evidence: detectiveCase.evidence } : {}),
+      ...(mission.type === 'recap' ? {
+        recap: {
+          law: detectiveCase.law,
+          principle: detectiveCase.principle,
+          sourceUrl: detectiveCase.sourceUrl,
+        },
+      } : {}),
+    })),
+  }
+}
+
 // ------------------------------------------------------------------
 // Courtroom Trials — cross-examination cases
 // ------------------------------------------------------------------
@@ -99,6 +159,23 @@ async function callLLM(messages, systemPrompt, maxTokens = 2200) {
   if (!res.ok) { console.error('LLM error', res.status, rawText.slice(0, 400)); throw new Error(`LLM ${res.status}`) }
   const envelope = JSON.parse(rawText)
   return extractJson(envelope?.choices?.[0]?.message?.content)
+}
+
+async function callTutor(message, legalContext) {
+  const key = process.env.EMERGENT_LLM_KEY
+  const base = process.env.EMERGENT_LLM_BASE_URL
+  const model = process.env.EMERGENT_LLM_MODEL || 'qwen2.5:3b'
+  if (!key || !base) throw new Error('AI tutor not configured')
+  const systemPrompt = `You are an Indian-law educational tutor inside a fictional detective game. Use ONLY this verified context: ${JSON.stringify(legalContext)}. Explain simply. Do not invent sections, judgments or cases. Do not act as a lawyer or give personalized legal advice. End by reminding the user to consult a qualified professional for real situations.`
+  const res = await fetch(`${base.replace(/\/$/, '')}/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ model, max_tokens: 350, temperature: 0.3, messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: message }] }),
+    signal: AbortSignal.timeout(20_000),
+  })
+  if (!res.ok) throw new Error(`AI tutor ${res.status}`)
+  const envelope = await res.json()
+  return envelope?.choices?.[0]?.message?.content || 'The AI tutor is unavailable. Review the learning recap and official source instead.'
 }
 
 async function generateImage(prompt) {
@@ -180,11 +257,29 @@ async function handleRoute(request, { params }) {
   const route = `/${path.join('/')}`
   const method = request.method
   try {
-    const database = await connectToMongo()
-
     if (route === '/' && method === 'GET') return handleCORS(NextResponse.json({ message: 'Lawmate API' }))
     if (route === '/catalog' && method === 'GET') return handleCORS(NextResponse.json({ roles: CATALOG }))
     if (route === '/trials' && method === 'GET') return handleCORS(NextResponse.json({ trials: TRIALS }))
+    if (route === '/detective/catalog' && method === 'GET') {
+      const chapters = DETECTIVE_CHAPTERS.map((chapter) => ({
+        ...chapter,
+        cases: DETECTIVE_CASES.filter((item) => item.chapter === chapter.id).map((item) => ({
+          id: item.id,
+          title: item.title,
+          difficulty: item.difficulty,
+          location: item.location,
+        })),
+      }))
+      return handleCORS(NextResponse.json({ chapters }))
+    }
+    if (route.startsWith('/detective/case/') && method === 'GET') {
+      const id = route.replace('/detective/case/', '')
+      const detectiveCase = DETECTIVE_CASES.find((item) => item.id === id)
+      if (!detectiveCase) return handleCORS(NextResponse.json({ error: 'Case not found' }, { status: 404 }))
+      return handleCORS(NextResponse.json({ case: getPublicDetectiveCase(detectiveCase) }))
+    }
+
+    const database = await connectToMongo()
 
     // ---- Scene art generation (progressive) ----
     if (route === '/scene/image' && method === 'POST') {
@@ -199,6 +294,155 @@ async function handleRoute(request, { params }) {
         { cacheKey }, { $set: { cacheKey, imageUrl, createdAt: new Date() } }, { upsert: true }
       )
       return handleCORS(NextResponse.json({ imageUrl, cached: false }))
+    }
+
+    // ---- Legal Quest: Case Detective ----
+    if (route === '/detective/start' && method === 'POST') {
+      const body = await request.json()
+      const { name, caseId } = body
+      if (!name || !caseId) return handleCORS(NextResponse.json({ error: 'name and caseId are required' }, { status: 400 }))
+      const detectiveCase = DETECTIVE_CASES.find((item) => item.id === caseId)
+      if (!detectiveCase) return handleCORS(NextResponse.json({ error: 'Case not found' }, { status: 404 }))
+      const sessionId = uuidv4()
+      const session = {
+        id: sessionId,
+        playerName: name,
+        caseId,
+        missionIndex: 0,
+        xp: 0,
+        coins: 0,
+        completed: false,
+        completedMissions: [],
+        answers: [],
+        startedAt: new Date(),
+        updatedAt: new Date(),
+      }
+      await database.collection('detective_sessions').insertOne(session)
+      return handleCORS(NextResponse.json({
+        sessionId,
+        case: getPublicDetectiveCase(detectiveCase),
+        missionIndex: 0,
+        xp: 0,
+        coins: 0,
+        completed: false,
+        educationalNotice: 'This game is intended for educational purposes only. Its fictional cases and verdicts are not legal advice or actual court decisions.',
+      }))
+    }
+
+    if (route === '/detective/action' && method === 'POST') {
+      const body = await request.json()
+      const { sessionId, missionId, optionIndex, clues = [] } = body
+      if (!sessionId || !missionId) return handleCORS(NextResponse.json({ error: 'sessionId and missionId are required' }, { status: 400 }))
+      const session = await database.collection('detective_sessions').findOne({ id: sessionId })
+      if (!session) return handleCORS(NextResponse.json({ error: 'Detective session not found' }, { status: 404 }))
+      if (session.completed) return handleCORS(NextResponse.json({ error: 'Case already completed' }, { status: 400 }))
+      const detectiveCase = DETECTIVE_CASES.find((item) => item.id === session.caseId)
+      if (!detectiveCase) return handleCORS(NextResponse.json({ error: 'Case not found' }, { status: 404 }))
+      const missionIndex = detectiveCase.missions.findIndex((mission) => mission.id === missionId)
+      if (missionIndex !== session.missionIndex) return handleCORS(NextResponse.json({ error: 'Mission out of sequence' }, { status: 409 }))
+      const mission = detectiveCase.missions[missionIndex]
+      let correct = null
+      let explanation = null
+      let feedback = null
+      let xp = session.xp
+      let coins = session.coins
+
+      if (['scenario', 'law', 'verdict', 'true-false', 'procedure', 'matching'].includes(mission.type)) {
+        const selected = Number(optionIndex)
+        if (!Number.isInteger(selected) || selected < 0 || selected >= mission.options.length) {
+          return handleCORS(NextResponse.json({ error: 'A valid option is required' }, { status: 400 }))
+        }
+        correct = selected === mission.correct
+        explanation = mission.explanation
+        feedback = correct ? 'Correct detective reasoning.' : 'Not quite. Review the evidence and legal principle before continuing.'
+        xp += correct ? 30 : 5
+        coins += correct ? 10 : 2
+      } else if (mission.type === 'evidence') {
+        if (!Array.isArray(clues) || clues.length === 0) {
+          return handleCORS(NextResponse.json({ error: 'Select at least one clue' }, { status: 400 }))
+        }
+        xp += 15
+        coins += 5
+      } else {
+        xp += 10
+        coins += 3
+      }
+
+      const completedMissions = [...new Set([...session.completedMissions, missionId])]
+      const answers = correct === null ? session.answers : [...session.answers, { missionId, optionIndex: Number(optionIndex), correct }]
+      const collectedClues = mission.type === 'evidence'
+        ? [...new Set([...(session.collectedClues || []), ...clues])]
+        : session.collectedClues || []
+      const nextIndex = missionIndex + 1
+      const completed = nextIndex >= detectiveCase.missions.length
+      const badge = completed ? 'Case Detective' : null
+      await database.collection('detective_sessions').updateOne(
+        { id: sessionId },
+        { $set: { missionIndex: nextIndex, xp, coins, completed, completedMissions, answers, collectedClues, badge, updatedAt: new Date() } },
+      )
+
+      const publicCase = getPublicDetectiveCase(detectiveCase)
+      return handleCORS(NextResponse.json({
+        correct,
+        explanation,
+        feedback,
+        xp,
+        coins,
+        missionIndex: completed ? nextIndex : nextIndex,
+        completed,
+        nextMission: completed ? null : publicCase.missions[nextIndex],
+        recap: completed ? publicCase.missions[publicCase.missions.length - 1].recap : null,
+        badge,
+        collectedClues,
+        educationalNotice: 'This is a fictional educational scenario, not legal advice or an actual court decision.',
+      }))
+    }
+
+    if (route === '/detective/progress' && method === 'GET') {
+      const url = new URL(request.url)
+      const name = url.searchParams.get('name')
+      if (!name) return handleCORS(NextResponse.json({ error: 'name required' }, { status: 400 }))
+      const sessions = await database.collection('detective_sessions').find({ playerName: name }).sort({ updatedAt: -1 }).limit(100).toArray()
+      const cleaned = sessions.map(({ _id, answers, ...rest }) => ({
+        ...rest,
+        answerCount: answers?.length || 0,
+      }))
+      const xp = cleaned.reduce((sum, item) => sum + (item.xp || 0), 0)
+      const coins = cleaned.reduce((sum, item) => sum + (item.coins || 0), 0)
+      const completedCases = cleaned.filter((item) => item.completed).length
+      const level = xp >= 1200 ? 5 : xp >= 700 ? 4 : xp >= 350 ? 3 : xp >= 150 ? 2 : 1
+      const levelNames = ['Junior Detective', 'Investigator', 'Legal Researcher', 'Senior Detective', 'Legal Expert']
+      return handleCORS(NextResponse.json({
+        xp,
+        coins,
+        level,
+        levelName: levelNames[level - 1],
+        completedCases,
+        sessions: cleaned,
+      }))
+    }
+
+    if (route === '/detective/tutor' && method === 'POST') {
+      const body = await request.json()
+      const { message, caseId } = body
+      if (!message) return handleCORS(NextResponse.json({ error: 'message required' }, { status: 400 }))
+      const detectiveCase = DETECTIVE_CASES.find((item) => item.id === caseId)
+      if (!detectiveCase) return handleCORS(NextResponse.json({ error: 'Case not found' }, { status: 404 }))
+      try {
+        const answer = await callTutor(message, {
+          law: detectiveCase.law,
+          principle: detectiveCase.principle,
+          sourceUrl: detectiveCase.sourceUrl,
+          briefing: detectiveCase.briefing,
+        })
+        return handleCORS(NextResponse.json({ answer, sourceUrl: detectiveCase.sourceUrl }))
+      } catch (error) {
+        return handleCORS(NextResponse.json({
+          answer: `The AI tutor is unavailable. Reviewed context: ${detectiveCase.principle}`,
+          sourceUrl: detectiveCase.sourceUrl,
+          fallback: true,
+        }, { status: 503 }))
+      }
     }
 
     // ---- Story: start ----
